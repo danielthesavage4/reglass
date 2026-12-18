@@ -1,0 +1,105 @@
+# Codemagic alternative to .github/workflows/build-unsigned-ipa.yml: the same steps and the same scripts
+# (.github/scripts, .github/tests), on Codemagic's free personal-plan M2 machine with Xcode 27.2.
+#
+# - Manual only: no `triggering`, so pushes never start (or spend) a build. Use "Start new build" in Codemagic.
+# - No secrets, no environment groups, no code signing, no credentials. Do NOT enable billing.
+# - The bundle ID below is not a secret; change it only before your first install (it must then never change).
+# - ReGlass source is untouched; Local.xcconfig is created on the build machine only (git-ignored).
+workflows:
+  reglass-unsigned-ipa:
+    name: ReGlass unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 40
+    environment:
+      xcode: 27.2
+      vars:
+        BUNDLE_ID: com.dani.reglass
+        WORK: /tmp/reglass-build
+    scripts:
+      - name: Self-test the CI scripts
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          python3 --version
+          python3 .github/tests/test_ci_scripts.py
+
+      - name: Validate the bundle ID and refuse local secret files
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          re='^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$'
+          if [[ ! "$BUNDLE_ID" =~ $re ]]; then
+            echo "Bundle ID '$BUNDLE_ID' is not a valid reverse-DNS identifier."; exit 1
+          fi
+          for f in Secrets.xcconfig Local.xcconfig ReGlassKit/Sources/ReGlassKit/Resources/Generated/bloks-functions.txt; do
+            if [[ -e "$f" ]]; then echo "$f must not exist in CI."; exit 1; fi
+          done
+
+      - name: Confirm Xcode 27 and the iOS 27 SDK
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -showsdks | tee sdks.txt
+          grep -q 'iphoneos27' sdks.txt || { echo "iOS 27 SDK missing"; exit 1; }
+          rm -f sdks.txt
+          sw_vers
+
+      - name: Set the bundle ID for this build only
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          # Config.xcconfig ends with `#include? "Local.xcconfig"`; the file is git-ignored and exists only on this
+          # machine. DEVELOPMENT_TEAM stays empty: the build is not signed.
+          printf 'PRODUCT_BUNDLE_IDENTIFIER = %s\n' "$BUNDLE_ID" > Local.xcconfig
+          mkdir -p "$WORK"
+
+      - name: Check the effective build settings of both targets
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          for pair in "ReGlass:app" "ReGlassWidgets:widget"; do
+            target="${pair%%:*}"; kind="${pair##*:}"
+            xcodebuild -showBuildSettings -project ReGlass.xcodeproj -target "$target" -configuration Release \
+              -sdk iphoneos REGLASS_ICLOUD=NO > "$WORK/settings-$kind.txt"
+            python3 .github/scripts/check_build_settings.py --target "$kind" --bundle-id "$BUNDLE_ID" \
+              < "$WORK/settings-$kind.txt"
+          done
+
+      - name: Archive without signing
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          xcodebuild archive \
+            -project ReGlass.xcodeproj \
+            -scheme ReGlass \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$WORK/ReGlass.xcarchive" \
+            -derivedDataPath "$WORK/DerivedData" \
+            REGLASS_ICLOUD=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            2>&1 | tee "$WORK/xcodebuild.log" | tail -n 60
+
+      - name: Package the IPA
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          app="$WORK/ReGlass.xcarchive/Products/Applications/ReGlass.app"
+          test -d "$app" || { echo "No ReGlass.app in the archive"; find "$WORK/ReGlass.xcarchive" -maxdepth 4; exit 1; }
+          rm -rf out && mkdir -p out/Payload
+          cp -R "$app" out/Payload/
+          (cd out && zip -qry ReGlass-unsigned.ipa Payload)
+          rm -rf out/Payload
+          ls -l out
+
+      - name: Verify the IPA
+        script: |
+          #!/usr/bin/env bash
+          set -euo pipefail
+          python3 .github/scripts/verify_ipa.py out/ReGlass-unsigned.ipa --bundle-id "$BUNDLE_ID"
+          (cd out && shasum -a 256 ReGlass-unsigned.ipa > ReGlass-unsigned.ipa.sha256 && cat ReGlass-unsigned.ipa.sha256)
+
+    artifacts:
+      - out/ReGlass-unsigned.ipa
+      - out/ReGlass-unsigned.ipa.sha256
