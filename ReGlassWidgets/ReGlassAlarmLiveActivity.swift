@@ -194,7 +194,22 @@ private struct AlarmTime: View {
 
 /// The compact Island's right side: the time, or the ring where iOS keeps the Island narrow (landscape, or two
 /// activities at once) and a time wouldn't fit its 28 pt.
+///
+/// `isDynamicIslandLimitedInWidth` exists only from iOS 27, so on iOS 26 the time is always shown.
 private struct AlarmCompactTrailing: View {
+    let mode: AlarmPresentationState.Mode
+
+    var body: some View {
+        if #available(iOS 27.0, *) {
+            AlarmCompactTrailingAdaptive(mode: mode)
+        } else {
+            AlarmCompactTime(mode: mode)
+        }
+    }
+}
+
+@available(iOS 27.0, *)
+private struct AlarmCompactTrailingAdaptive: View {
     let mode: AlarmPresentationState.Mode
     @Environment(\.isDynamicIslandLimitedInWidth) private var limited
 
@@ -204,11 +219,19 @@ private struct AlarmCompactTrailing: View {
                 .frame(width: 20, height: 20)
                 .padding(2)
         } else {
-            AlarmTime(mode: mode)
-                .font(.system(.footnote, design: .rounded).weight(.semibold))
-                .foregroundStyle(ReGlassAlarmLook.accentText)
-                .frame(maxWidth: 52)
+            AlarmCompactTime(mode: mode)
         }
+    }
+}
+
+private struct AlarmCompactTime: View {
+    let mode: AlarmPresentationState.Mode
+
+    var body: some View {
+        AlarmTime(mode: mode)
+            .font(.system(.footnote, design: .rounded).weight(.semibold))
+            .foregroundStyle(ReGlassAlarmLook.accentText)
+            .frame(maxWidth: 52)
     }
 }
 
