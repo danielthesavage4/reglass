@@ -5,7 +5,7 @@ import PackageDescription
 
 let package = Package(
     name: "ReGlassKit",
-    platforms: [.iOS("27.0"), .macOS(.v14)],
+    platforms: [.iOS("26.0"), .macOS(.v14)],
     products: [
         .library(name: "ReGlassKit", targets: ["ReGlassKit"]),
     ],

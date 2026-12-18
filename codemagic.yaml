@@ -4,6 +4,7 @@
 # - Manual only: no `triggering`, so pushes never start (or spend) a build. Use "Start new build" in Codemagic.
 # - No secrets, no environment groups, no code signing, no credentials. Do NOT enable billing.
 # - The bundle ID below is not a secret; change it only before your first install (it must then never change).
+# - BRANCH ios26: deployment target lowered to iOS 26.0 (MIN_OS) so it installs on iOS 26.x. Experimental, untested.
 # - ReGlass source is untouched; Local.xcconfig is created on the build machine only (git-ignored).
 workflows:
   reglass-unsigned-ipa:
@@ -14,6 +15,7 @@ workflows:
       xcode: 27.2
       vars:
         BUNDLE_ID: com.dani.reglass
+        MIN_OS: "26.0"
         WORK: /tmp/reglass-build
     scripts:
       - name: Self-test the CI scripts
@@ -62,7 +64,7 @@ workflows:
             target="${pair%%:*}"; kind="${pair##*:}"
             xcodebuild -showBuildSettings -project ReGlass.xcodeproj -target "$target" -configuration Release \
               -sdk iphoneos REGLASS_ICLOUD=NO > "$WORK/settings-$kind.txt"
-            python3 .github/scripts/check_build_settings.py --target "$kind" --bundle-id "$BUNDLE_ID" \
+            python3 .github/scripts/check_build_settings.py --target "$kind" --bundle-id "$BUNDLE_ID" --min-os "$MIN_OS" \
               < "$WORK/settings-$kind.txt"
           done
 
@@ -97,7 +99,7 @@ workflows:
         script: |
           #!/usr/bin/env bash
           set -euo pipefail
-          python3 .github/scripts/verify_ipa.py out/ReGlass-unsigned.ipa --bundle-id "$BUNDLE_ID"
+          python3 .github/scripts/verify_ipa.py out/ReGlass-unsigned.ipa --bundle-id "$BUNDLE_ID" --min-os "$MIN_OS"
           (cd out && shasum -a 256 ReGlass-unsigned.ipa > ReGlass-unsigned.ipa.sha256 && cat ReGlass-unsigned.ipa.sha256)
 
     artifacts:
