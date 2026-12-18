@@ -10,7 +10,7 @@ name: ReGlass
 
 options:
   deploymentTarget:
-    iOS: "26.0"
+    iOS: "26.1"
   # Off: with it on, XcodeGen gives Config.xcconfig's group a random id on every run.
   createIntermediateGroups: false
 

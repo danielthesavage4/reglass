@@ -4,7 +4,7 @@
 # - Manual only: no `triggering`, so pushes never start (or spend) a build. Use "Start new build" in Codemagic.
 # - No secrets, no environment groups, no code signing, no credentials. Do NOT enable billing.
 # - The bundle ID below is not a secret; change it only before your first install (it must then never change).
-# - BRANCH ios26: deployment target lowered to iOS 26.0 (MIN_OS) so it installs on iOS 26.x. Experimental, untested.
+# - BRANCH ios26: deployment target lowered to iOS 26.1 (MIN_OS) so it installs on iOS 26.1+ (reminders use a 26.1-only AlarmKit API). Experimental, untested.
 # - ReGlass source is untouched; Local.xcconfig is created on the build machine only (git-ignored).
 workflows:
   reglass-unsigned-ipa:
@@ -15,7 +15,7 @@ workflows:
       xcode: 27.2
       vars:
         BUNDLE_ID: com.dani.reglass
-        MIN_OS: "26.0"
+        MIN_OS: "26.1"
         WORK: /tmp/reglass-build
     scripts:
       - name: Self-test the CI scripts
