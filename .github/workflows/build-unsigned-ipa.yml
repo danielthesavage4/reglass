@@ -1,0 +1,144 @@
+# Builds ReGlass exactly as it is in the repository (iOS 27 deployment target, widget extension, entitlements file,
+# Info.plist permissions and background modes untouched) and packages it as an UNSIGNED IPA for Sideloadly.
+#
+# - Manual trigger only: nothing runs, and nothing is billed, until someone presses "Run workflow".
+# - No secrets. The Meta client tokens and bloks-functions.txt are never given to CI; the IPA is built without them
+#   (the project supports that) and they are added on your own PC afterwards.
+# - The only value you provide is a bundle ID, which is not a secret.
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: "Your own bundle ID, e.g. com.yourname.reglass (the widget becomes <id>.widgets). Keep it the same for every future build."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-unsigned-ipa
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Archive and package
+    # Xcode 27 image: Apple Silicon only, macOS 27. Billing for this label is the thing to confirm before running.
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      BUNDLE_ID: ${{ inputs.bundle_id }}
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Self-test the CI scripts
+        run: python3 .github/tests/test_ci_scripts.py
+
+      - name: Validate the bundle ID and refuse local secret files
+        shell: bash
+        run: |
+          if [[ ! "$BUNDLE_ID" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]]; then
+            echo "Bundle ID '$BUNDLE_ID' is not a valid reverse-DNS identifier."; exit 1
+          fi
+          for f in Secrets.xcconfig Local.xcconfig ReGlassKit/Sources/ReGlassKit/Resources/Generated/bloks-functions.txt; do
+            if [[ -e "$f" ]]; then echo "$f must not exist in CI."; exit 1; fi
+          done
+
+      - name: Select Xcode 27 and confirm the iOS 27 SDK
+        shell: bash
+        run: |
+          if ! xcodebuild -version | head -1 | grep -q '^Xcode 27'; then
+            x=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1 || true)
+            if [[ -z "$x" ]]; then echo "No Xcode 27 on this runner:"; ls /Applications; exit 1; fi
+            sudo xcode-select -s "$x/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks | tee sdks.txt
+          grep -q 'iphoneos27' sdks.txt || { echo "iOS 27 SDK missing"; exit 1; }
+          sw_vers
+
+      - name: Set the bundle ID for this build only
+        shell: bash
+        run: |
+          # Config.xcconfig ends with `#include? "Local.xcconfig"`; the file is git-ignored and exists only on this runner.
+          # DEVELOPMENT_TEAM stays empty: the build is not signed.
+          printf 'PRODUCT_BUNDLE_IDENTIFIER = %s\n' "$BUNDLE_ID" > Local.xcconfig
+
+      - name: Check the effective build settings of both targets
+        shell: bash
+        run: |
+          # Fails before the expensive archive if the bundle IDs (widget must be exactly "<id>.widgets"), the repo's
+          # iOS 27.0 deployment target, iCloud off, iPhone-only or the non-iCloud entitlements file are not as expected.
+          set -o pipefail
+          for pair in "ReGlass:app" "ReGlassWidgets:widget"; do
+            target="${pair%%:*}"; kind="${pair##*:}"
+            xcodebuild -showBuildSettings -project ReGlass.xcodeproj -target "$target" -configuration Release \
+              -sdk iphoneos REGLASS_ICLOUD=NO > "$RUNNER_TEMP/settings-$kind.txt"
+            python3 .github/scripts/check_build_settings.py --target "$kind" --bundle-id "$BUNDLE_ID" \
+              < "$RUNNER_TEMP/settings-$kind.txt"
+          done
+
+      - name: Archive without signing
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project ReGlass.xcodeproj \
+            -scheme ReGlass \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/ReGlass.xcarchive" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            REGLASS_ICLOUD=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            2>&1 | tee "$RUNNER_TEMP/xcodebuild.log" | tail -n 60
+
+      - name: Package the IPA
+        shell: bash
+        run: |
+          app="$RUNNER_TEMP/ReGlass.xcarchive/Products/Applications/ReGlass.app"
+          test -d "$app" || { echo "No ReGlass.app in the archive"; find "$RUNNER_TEMP/ReGlass.xcarchive" -maxdepth 4; exit 1; }
+          mkdir -p out/Payload
+          cp -R "$app" out/Payload/
+          (cd out && zip -qry ReGlass-unsigned.ipa Payload)
+          rm -rf out/Payload
+          ls -l out
+
+      - name: Verify the IPA
+        shell: bash
+        run: |
+          python3 .github/scripts/verify_ipa.py out/ReGlass-unsigned.ipa --bundle-id "$BUNDLE_ID" | tee verify.txt
+          {
+            echo '### Unsigned IPA'
+            echo '```'
+            cat verify.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Write checksum
+        shell: bash
+        run: (cd out && shasum -a 256 ReGlass-unsigned.ipa > ReGlass-unsigned.ipa.sha256 && cat ReGlass-unsigned.ipa.sha256)
+
+      - name: Upload the IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ReGlass-unsigned-ipa
+          path: |
+            out/ReGlass-unsigned.ipa
+            out/ReGlass-unsigned.ipa.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload the build log if something failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: ${{ runner.temp }}/xcodebuild.log
+          if-no-files-found: ignore
+          retention-days: 3
